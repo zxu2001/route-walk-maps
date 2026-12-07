@@ -79,9 +79,9 @@ async function showIndex() {
   body.replaceChildren(el('h1', {}, 'Route walk maps'), el('div', { class: 'sub' }, 'Pick a route:'));
   body.append(el('div', { class: 'sub' }, 'Click a ZIP or a city to see all its routes.'));
   for (const z of Object.keys(idx).sort()) {
-    const d = el('div', { class: 'row zips' }, el('b', {}, link('?z=' + z, z, false)), ' ',
-      link('?c=' + encodeURIComponent(idx[z].city), idx[z].city, false), ': ');
-    for (const r of idx[z].routes) d.append(link(url(z + '-' + r), r, false));
+    const d = el('div', { class: 'row zips' }, el('b', {}, link('?z=' + z, z)), ' ',
+      link('?c=' + encodeURIComponent(idx[z].city), idx[z].city), ': ');
+    for (const r of idx[z].routes) d.append(link(url(z + '-' + r), r));
     body.append(d);
   }
 }
@@ -94,26 +94,26 @@ async function showArea(title, zips) {
   const list = el('div');
   let bounds, n = 0, total = 0;
   for (const d of docs) {
-    list.append(el('div', { class: 'row' }, el('b', {}, link('?z=' + d.zip, d.zip + ' ' + d.city, false))));
+    list.append(el('div', { class: 'row' }, el('b', {}, link('?z=' + d.zip, d.zip + ' ' + d.city))));
     const ol = el('div', { class: 'zips' });
     for (const [rid, r] of Object.entries(d.routes)) {
       const id = d.zip + '-' + rid, c = COLORS[n++ % COLORS.length];
       total += r.deliveries;
       const g = cased(r.lines, c, 5).addTo(map)
-        .on('click', () => location.href = url(id));
+        .on('click', () => window.open(url(id), '_blank'));
       const mid = r.lines.reduce((a, b) => b.length > a.length ? b : a);
       L.tooltip({ permanent: true, direction: 'center', className: 'rlabel' })
         .setLatLng(mid[Math.floor(mid.length / 2)]).setContent(docs.length > 1 ? id : rid).addTo(map);
       g.bindTooltip(`${id}: ${r.deliveries} deliveries, ${r.walk_miles} mi`, { sticky: true });
       bounds = bounds ? bounds.extend(g.getBounds()) : g.getBounds();
       ol.append(el('span', { style: 'white-space:nowrap' }, el('span', { class: 'sw', style: 'background:' + c }),
-        link(url(id), rid, false)), ' ');
+        link(url(id), rid)), ' ');
     }
     list.append(ol);
   }
   body.replaceChildren(el('h1', {}, title),
     el('div', { class: 'sub' }, `${n} routes · ${total} deliveries · click a route to open it; zoom in for route names`),
-    list, el('div', { class: 'row' }, link('?', 'All routes', false)));
+    list, el('div', { class: 'row' }, link('?', 'All routes')));
   fitTo(bounds);
 }
 
@@ -136,7 +136,7 @@ async function showRoute(id, view) {
     if (oid === rid) continue;
     L.polyline(o.lines, { color: '#444', weight: 3, opacity: .4 })
       .bindTooltip(zip + '-' + oid, { sticky: true })
-      .on('click', () => location.href = url(zip + '-' + oid, view)).addTo(map);
+      .on('click', () => window.open(url(zip + '-' + oid, view), '_blank')).addTo(map);
   }
   let bounds;
   if (view === 'walk') {
@@ -171,8 +171,8 @@ async function showRoute(id, view) {
   body.append(ol);
   for (const n of r.notes) body.append(el('div', { class: 'note' }, n));
   body.append(el('div', { class: 'row' }, el('span', { class: 'lbl' }, 'Streets: '), r.streets.join(', ')),
-              el('div', { class: 'row' }, link('?z=' + zip, 'All routes in ' + zip, false), ' · ',
-                link('?c=' + encodeURIComponent(data.city), 'in ' + data.city, false), ' · ', link('?', 'All routes', false)));
+              el('div', { class: 'row' }, link('?z=' + zip, 'All routes in ' + zip), ' · ',
+                link('?c=' + encodeURIComponent(data.city), 'in ' + data.city), ' · ', link('?', 'All routes')));
   fitTo(bounds);
 }
 
@@ -180,6 +180,10 @@ async function main() {
   const id = params.get('r'), zip = params.get('z'), city = params.get('c');
   if (id) return showRoute(id.toUpperCase(), params.get('v'));
   if (zip) return showArea('ZIP ' + zip, [zip]);
+  if (params.get('zips')) {  // a city as the spreadsheet groups it: ?t=Clay&zips=48001,48054
+    const idx = await getJSON('data/index.json');
+    return showArea(params.get('t') || 'Routes', params.get('zips').split(',').filter(z => idx[z]));
+  }
   if (city) {
     const idx = await getJSON('data/index.json');
     const zips = Object.keys(idx).filter(z => idx[z].city.toLowerCase() === city.toLowerCase()).sort();

@@ -28,6 +28,8 @@
   .num { background: #fff; border: 2px solid; border-radius: 50%; width: 22px; height: 22px; line-height: 22px;
          text-align: center; font-weight: 700; font-size: 12px; box-sizing: border-box; line-height: 18px; }
   .zips a { display: inline-block; margin: 2px 6px 2px 0; }
+  .rlabel { padding: 1px 4px; font-weight: 700; font-size: 11px; }
+  body.far .rlabel { display: none; }
   a { color: #1a73e8; }
   @media (max-width: 600px) { #panel { left: 10px; right: 10px; width: auto; top: auto; bottom: 20px; max-height: 45%; } }
 </style>
@@ -39,7 +41,10 @@
 const COLORS = ['#e62020', '#e67f1e', '#2ca02c', '#9a36b4', '#17a5bd', '#8c564b', '#e377c2', '#bcbd22',
                 '#1f77b4', '#ff7f0e', '#006400', '#ff00ff', '#00458b', '#808000'];
 const params = new URLSearchParams(location.search);
-const map = L.map('map', { zoomControl: true });
+const map = L.map('map', { zoomControl: true, zoomSnap: 0.25 });
+// route labels only when zoomed in enough to read them
+const labelZoom = () => document.body.classList.toggle('far', map.getZoom() < 13.5);
+map.on('zoomend', labelZoom);
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
 // a line with a white edge, so it stands out from the map's own coloured roads
@@ -72,11 +77,51 @@ async function getJSON(path) {
 async function showIndex() {
   const idx = await getJSON('data/index.json');
   body.replaceChildren(el('h1', {}, 'Route walk maps'), el('div', { class: 'sub' }, 'Pick a route:'));
+  body.append(el('div', { class: 'sub' }, 'Click a ZIP or a city to see all its routes.'));
   for (const z of Object.keys(idx).sort()) {
-    const d = el('div', { class: 'row zips' }, el('b', {}, z + ' ' + idx[z].city + ': '));
+    const d = el('div', { class: 'row zips' }, el('b', {}, link('?z=' + z, z, false)), ' ',
+      link('?c=' + encodeURIComponent(idx[z].city), idx[z].city, false), ': ');
     for (const r of idx[z].routes) d.append(link(url(z + '-' + r), r, false));
     body.append(d);
   }
+}
+
+// all routes of some ZIPs, each in its own colour and labelled; click one to open it
+async function showArea(title, zips) {
+  if (!zips.length) { body.textContent = 'Nothing found for ' + title + '.'; return; }
+  document.title = title;
+  const docs = await Promise.all(zips.map(z => getJSON('data/' + z + '.json')));
+  const list = el('div');
+  let bounds, n = 0, total = 0;
+  for (const d of docs) {
+    list.append(el('div', { class: 'row' }, el('b', {}, link('?z=' + d.zip, d.zip + ' ' + d.city, false))));
+    const ol = el('div', { class: 'zips' });
+    for (const [rid, r] of Object.entries(d.routes)) {
+      const id = d.zip + '-' + rid, c = COLORS[n++ % COLORS.length];
+      total += r.deliveries;
+      const g = cased(r.lines, c, 5).addTo(map)
+        .on('click', () => location.href = url(id));
+      const mid = r.lines.reduce((a, b) => b.length > a.length ? b : a);
+      L.tooltip({ permanent: true, direction: 'center', className: 'rlabel' })
+        .setLatLng(mid[Math.floor(mid.length / 2)]).setContent(docs.length > 1 ? id : rid).addTo(map);
+      g.bindTooltip(`${id}: ${r.deliveries} deliveries, ${r.walk_miles} mi`, { sticky: true });
+      bounds = bounds ? bounds.extend(g.getBounds()) : g.getBounds();
+      ol.append(el('span', { style: 'white-space:nowrap' }, el('span', { class: 'sw', style: 'background:' + c }),
+        link(url(id), rid, false)), ' ');
+    }
+    list.append(ol);
+  }
+  body.replaceChildren(el('h1', {}, title),
+    el('div', { class: 'sub' }, `${n} routes · ${total} deliveries · click a route to open it; zoom in for route names`),
+    list, el('div', { class: 'row' }, link('?', 'All routes', false)));
+  fitTo(bounds);
+}
+
+function fitTo(bounds) {  // keep the lines clear of the panel: beside it on a wide screen, above it on a phone
+  const panel = document.getElementById('panel');
+  map.fitBounds(bounds, innerWidth > 600
+    ? { paddingTopLeft: [panel.offsetLeft + panel.offsetWidth + 30, 30], paddingBottomRight: [30, 30] }
+    : { paddingTopLeft: [20, 20], paddingBottomRight: [20, innerHeight - panel.offsetTop + 20] });
 }
 
 async function showRoute(id, view) {
@@ -126,17 +171,23 @@ async function showRoute(id, view) {
   body.append(ol);
   for (const n of r.notes) body.append(el('div', { class: 'note' }, n));
   body.append(el('div', { class: 'row' }, el('span', { class: 'lbl' }, 'Streets: '), r.streets.join(', ')),
-              el('div', { class: 'row' }, link('?', 'All routes', false)));
-  // keep the route clear of the panel: beside it on a wide screen, above it on a phone
-  const panel = document.getElementById('panel');
-  map.fitBounds(bounds, innerWidth > 600
-    ? { paddingTopLeft: [panel.offsetLeft + panel.offsetWidth + 30, 30], paddingBottomRight: [30, 30] }
-    : { paddingTopLeft: [20, 20], paddingBottomRight: [20, innerHeight - panel.offsetTop + 20] });
+              el('div', { class: 'row' }, link('?z=' + zip, 'All routes in ' + zip, false), ' · ',
+                link('?c=' + encodeURIComponent(data.city), 'in ' + data.city, false), ' · ', link('?', 'All routes', false)));
+  fitTo(bounds);
 }
 
-const id = params.get('r');
-(id ? showRoute(id.toUpperCase(), params.get('v')) : showIndex())
-  .catch(e => { body.textContent = 'Could not load the map: ' + e.message; });
+async function main() {
+  const id = params.get('r'), zip = params.get('z'), city = params.get('c');
+  if (id) return showRoute(id.toUpperCase(), params.get('v'));
+  if (zip) return showArea('ZIP ' + zip, [zip]);
+  if (city) {
+    const idx = await getJSON('data/index.json');
+    const zips = Object.keys(idx).filter(z => idx[z].city.toLowerCase() === city.toLowerCase()).sort();
+    return showArea(zips.length ? idx[zips[0]].city : city, zips);
+  }
+  return showIndex();
+}
+main().catch(e => { body.textContent = 'Could not load the map: ' + e.message; });
 </script>
 </body>
 </html>

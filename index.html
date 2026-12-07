@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Route walk maps</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: #222; }
+  #map { position: absolute; inset: 0; }
+  .leaflet-tile-pane { filter: saturate(.35) brightness(1.08); }
+  #panel { position: absolute; z-index: 1000; top: 10px; left: 54px; width: 320px; max-height: calc(100% - 40px);
+           overflow: auto; background: #fff; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,.3); padding: 12px 14px; }
+  #panel.min .body { display: none; }
+  h1 { font-size: 20px; margin: 0 28px 2px 0; }
+  .sub { color: #666; margin-bottom: 8px; }
+  .tabs { display: flex; gap: 6px; margin: 8px 0; }
+  .tabs a { flex: 1; text-align: center; padding: 6px; border-radius: 6px; border: 1px solid #1a73e8; color: #1a73e8; text-decoration: none; }
+  .tabs a.on { background: #1a73e8; color: #fff; }
+  .row { margin: 6px 0; }
+  .lbl { color: #666; }
+  ol { padding-left: 22px; margin: 4px 0; }
+  ol li { margin: 3px 0; }
+  .sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; vertical-align: -1px; margin-right: 4px; }
+  .note { background: #fff4e5; border-radius: 6px; padding: 6px 8px; margin: 6px 0; }
+  #toggle { position: absolute; top: 8px; right: 10px; border: 0; background: none; font-size: 18px; cursor: pointer; }
+  .num { background: #fff; border: 2px solid; border-radius: 50%; width: 22px; height: 22px; line-height: 22px;
+         text-align: center; font-weight: 700; font-size: 12px; box-sizing: border-box; line-height: 18px; }
+  .zips a { display: inline-block; margin: 2px 6px 2px 0; }
+  a { color: #1a73e8; }
+  @media (max-width: 600px) { #panel { left: 10px; right: 10px; width: auto; top: auto; bottom: 20px; max-height: 45%; } }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="panel"><button id="toggle" title="Hide / show">&#x2195;</button><div class="body" id="body">Loading…</div></div>
+<script>
+const COLORS = ['#e62020', '#e67f1e', '#2ca02c', '#9a36b4', '#17a5bd', '#8c564b', '#e377c2', '#bcbd22',
+                '#1f77b4', '#ff7f0e', '#006400', '#ff00ff', '#00458b', '#808000'];
+const params = new URLSearchParams(location.search);
+const map = L.map('map', { zoomControl: true });
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
+// a line with a white edge, so it stands out from the map's own coloured roads
+const cased = (lines, color, weight) => L.featureGroup([
+  L.polyline(lines, { color: '#fff', weight: weight + 4, opacity: .95 }),
+  L.polyline(lines, { color, weight, opacity: 1 })]);
+map.setView([42.5, -83.3], 9);
+const body = document.getElementById('body');
+document.getElementById('toggle').onclick = () => document.getElementById('panel').classList.toggle('min');
+
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) k === 'class' ? e.className = v : e.setAttribute(k, v);
+  for (const k of kids) e.append(k);
+  return e;
+}
+function link(href, text, blank = true) {
+  const a = el('a', { href }, text);
+  if (blank) { a.target = '_blank'; a.rel = 'noopener'; }
+  return a;
+}
+const url = (id, view) => '?r=' + id + (view === 'walk' ? '&v=walk' : '');
+
+async function getJSON(path) {
+  const r = await fetch(path);
+  if (!r.ok) throw new Error(path + ': ' + r.status);
+  return r.json();
+}
+
+async function showIndex() {
+  const idx = await getJSON('data/index.json');
+  body.replaceChildren(el('h1', {}, 'Route walk maps'), el('div', { class: 'sub' }, 'Pick a route:'));
+  for (const z of Object.keys(idx).sort()) {
+    const d = el('div', { class: 'row zips' }, el('b', {}, z + ' ' + idx[z].city + ': '));
+    for (const r of idx[z].routes) d.append(link(url(z + '-' + r), r, false));
+    body.append(d);
+  }
+}
+
+async function showRoute(id, view) {
+  const [zip, rid] = id.split('-');
+  const data = await getJSON('data/' + zip + '.json');
+  const r = data.routes[rid];
+  if (!r) { body.textContent = 'Route ' + id + ' is not on this map.'; return; }
+  document.title = id + (view === 'walk' ? ' walk' : ' route');
+
+  // the other routes of the ZIP, faint, click to switch
+  for (const [oid, o] of Object.entries(data.routes)) {
+    if (oid === rid) continue;
+    L.polyline(o.lines, { color: '#444', weight: 3, opacity: .4 })
+      .bindTooltip(zip + '-' + oid, { sticky: true })
+      .on('click', () => location.href = url(zip + '-' + oid, view)).addTo(map);
+  }
+  let bounds;
+  if (view === 'walk') {
+    L.polyline(r.lines, { color: '#000', weight: 9, opacity: .12 }).addTo(map);
+    r.parts.forEach((line, j) => {
+      const c = COLORS[j % COLORS.length];
+      const pl = cased(line, c, 5).addTo(map)
+        .bindPopup(`<b>${id} part ${j + 1} of ${r.parts.length}</b><br><a target="_blank" rel="noopener" href="${r.links[j]}">Open in Google Maps (voice directions)</a>`);
+      L.marker(line[0], { icon: L.divIcon({ className: '', html: `<div class="num" style="border-color:${c};color:${c}">${j + 1}</div>`, iconSize: [22, 22] }) })
+        .on('click', () => pl.openPopup(line[0])).addTo(map);
+      bounds = bounds ? bounds.extend(pl.getBounds()) : pl.getBounds();
+    });
+  } else {
+    bounds = cased(r.lines, '#0b57d0', 6).bindTooltip(id, { sticky: true }).addTo(map).getBounds();
+  }
+  L.circleMarker(r.start, { radius: 9, color: '#fff', weight: 3, fillColor: '#188038', fillOpacity: 1 })
+    .bindTooltip(id + ' start', { permanent: true, direction: 'right', offset: [10, 0] }).addTo(map);
+  bounds.extend(r.start);
+
+  const tabs = el('div', { class: 'tabs' },
+    el('a', { href: url(id, 'route'), class: view === 'walk' ? '' : 'on' }, 'Route'),
+    el('a', { href: url(id, 'walk'), class: view === 'walk' ? 'on' : '' }, 'Walk'));
+  body.replaceChildren(
+    el('h1', {}, id),
+    el('div', { class: 'sub' }, `${data.city} · ${r.deliveries} deliveries (${r.residential} homes, ${r.business} businesses)`),
+    tabs,
+    el('div', { class: 'row' }, el('span', { class: 'lbl' }, 'Start: '), link(r.start_link, r.start_addr)),
+    el('div', { class: 'row' }, el('span', { class: 'lbl' }, 'Walk: '), `${r.walk_miles} miles, back to the start, in ${r.links.length} part(s)`));
+  const ol = el('ol');
+  r.links.forEach((u, j) => ol.append(el('li', {},
+    el('span', { class: 'sw', style: 'background:' + COLORS[j % COLORS.length] }), link(u, `Part ${j + 1}: voice directions`))));
+  body.append(ol);
+  for (const n of r.notes) body.append(el('div', { class: 'note' }, n));
+  body.append(el('div', { class: 'row' }, el('span', { class: 'lbl' }, 'Streets: '), r.streets.join(', ')),
+              el('div', { class: 'row' }, link('?', 'All routes', false)));
+  // keep the route clear of the panel: beside it on a wide screen, above it on a phone
+  const panel = document.getElementById('panel');
+  map.fitBounds(bounds, innerWidth > 600
+    ? { paddingTopLeft: [panel.offsetLeft + panel.offsetWidth + 30, 30], paddingBottomRight: [30, 30] }
+    : { paddingTopLeft: [20, 20], paddingBottomRight: [20, innerHeight - panel.offsetTop + 20] });
+}
+
+const id = params.get('r');
+(id ? showRoute(id.toUpperCase(), params.get('v')) : showIndex())
+  .catch(e => { body.textContent = 'Could not load the map: ' + e.message; });
+</script>
+</body>
+</html>
